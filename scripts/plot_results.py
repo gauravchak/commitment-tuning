@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Generate publication-quality README figures for Commitment Tuning replication.
+
+Reads measured JSONL logs from `logs/` and writes 3 high-DPI PNG figures into `assets/`:
+  1. assets/tsallis_continuum.png   — Theoretical P_theta^(-q) amplification + paper targets
+  2. assets/cold_start_escape.png   — Measured 50-step dynamics (q=0.75 vs q=1.0)
+  3. assets/eval_and_systems.png    — Eval jump (step 25 -> 50) + single-L4 systems breakdown
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import matplotlib.gridspec as gridspec
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+LOGS = ROOT / "logs"
+ASSETS = ROOT / "assets"
+ASSETS.mkdir(parents=True, exist_ok=True)
+
+# Clean publication palette (colorblind-safe, high contrast on light background)
+BG = "#ffffff"
+PANEL = "#f8fafc"
+GRID = "#e2e8f0"
+TEXT = "#0f172a"
+MUTED = "#475569"
+C_Q0 = "#94a3b8"
+C_Q25 = "#64748b"
+C_Q50 = "#0ea5e9"
+C_Q75 = "#0f766e"   # deep teal (hero sweet-spot)
+C_Q100 = "#d97706"  # warm amber
+C_ACCENT = "#dc2626"
+
+plt.rcParams.update({
+    "figure.facecolor": BG,
+    "axes.facecolor": PANEL,
+    "axes.edgecolor": "#cbd5e1",
+    "axes.linewidth": 0.9,
+    "axes.labelcolor": TEXT,
+    "axes.titlecolor": TEXT,
+    "axes.titlesize": 11.5,
+    "axes.titleweight": "bold",
+    "axes.labelsize": 10,
+    "xtick.color": MUTED,
+    "ytick.color": MUTED,
+    "xtick.labelsize": 9,
+    "ytick.labelsize": 9,
+    "legend.frameon": True,
+    "legend.facecolor": "#ffffff",
+    "legend.edgecolor": "#cbd5e1",
+    "legend.fontsize": 8.5,
+    "font.family": "DejaVu Sans",
+    "grid.color": GRID,
+    "grid.linewidth": 0.8,
+})
+
+
+def load_jsonl(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def make_tsallis_continuum() -> None:
+    fig = plt.figure(figsize=(11.6, 4.4), dpi=220)
+    gs = gridspec.GridSpec(1, 2, width_ratios=[1.2, 1.0], wspace=0.28)
+
+    # Left: Exact gradient amplification factor P_theta^(-q)
+    ax1 = fig.add_subplot(gs[0])
+    p = np.logspace(-6, 0, 500)
+    curves = [
+        (0.00, C_Q0,   "--", 1.8, r"$q = 0.00$  (RLVR / VeriFree — $\Omega(1/p_0)$)"),
+        (0.25, C_Q25,  ":",  1.6, r"$q = 0.25$"),
+        (0.50, C_Q50,  "-.", 1.9, r"$q = 0.50$"),
+        (0.75, C_Q75,  "-",  2.8, r"$q = 0.75$  (sweet spot — escapes & resists noise)"),
+        (1.00, C_Q100, "-",  2.3, r"$q = 1.00$  (log-MLE / IWAE — $\Theta(\log(1/p_0))$)"),
+    ]
+    for q, col, ls, lw, lbl in curves:
+        ax1.loglog(p, p ** (-q), color=col, linestyle=ls, linewidth=lw, label=lbl)
+
+    # Highlight cold-start regime
+    ax1.axvspan(1e-6, 1e-3, color="#fef3c7", alpha=0.45, zorder=0)
+    ax1.text(2.2e-6, 2.2e5, "Cold-start\nregime\n($p_0 \\ll 1$)", fontsize=8, color="#92400e", va="top")
+
+    ax1.set_xlim(1e-6, 1.0)
+    ax1.set_ylim(0.8, 1.8e6)
+    ax1.grid(True, which="major", alpha=0.9)
+    ax1.grid(True, which="minor", alpha=0.3, linestyle=":")
+    ax1.set_xlabel(r"Model answer probability  $P_\theta = p_\theta(y^* \mid x^*)$")
+    ax1.set_ylabel(r"Per-example gradient amplification  $P_\theta^{-q}$")
+    ax1.set_title(r"A.  Tsallis $J_Q$ Continuum: Same Direction, $P_\theta^{-q}$ Scale")
+    ax1.legend(loc="lower left", borderpad=0.5)
+
+    # Right: Paper Table 1 & 2 reference (Qwen3-0.6B, FinQA cold-start)
+    ax2 = fig.add_subplot(gs[1])
+    labels = ["GRPO /\n$q\\leq 0.5$", "$q=0.75$\nClean", "$q=0.75$\n20% Noise", "$q=1.00$\nClean", "$q=1.00$\n20% Noise"]
+    x = np.arange(len(labels))
+    w = 0.25
+    p1 = [0.0, 30.5, 29.6, 21.9, 15.6]
+    m16 = [0.0, 38.6, 38.1, 33.5, 27.3]
+    p16 = [0.0, 61.5, 61.3, 58.7, 51.4]
+
+    ax2.bar(x - w, p1, width=w, color="#0ea5e9", edgecolor="white", linewidth=0.6, label="p@1")
+    ax2.bar(x, m16, width=w, color=C_Q75, edgecolor="white", linewidth=0.6, label="m@16")
+    ax2.bar(x + w, p16, width=w, color="#6366f1", edgecolor="white", linewidth=0.6, label="p@16")
+
+    # Annotate 20% noise drops on p@1
+    ax2.annotate("−3%", xy=(2 - w, 29.6), xytext=(2 - w, 34.5), ha="center",
+                 fontsize=7.6, fontweight="bold", color=C_Q75, zorder=5,
+                 bbox=dict(boxstyle="round,pad=0.16", fc="white", ec=C_Q75, lw=0.7))
+    ax2.annotate("−29%", xy=(4 - w, 15.6), xytext=(4 - w, 21.5), ha="center",
+                 fontsize=7.6, fontweight="bold", color=C_ACCENT, zorder=5,
+                 bbox=dict(boxstyle="round,pad=0.16", fc="white", ec=C_ACCENT, lw=0.7))
+
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(labels, fontsize=8.3)
+    ax2.set_ylim(0, 72)
+    ax2.grid(True, axis="y", alpha=0.9)
+    ax2.set_ylabel("FinQA test accuracy (%)")
+    ax2.set_title("B.  Paper Target (arXiv:2604.25907, Tables 1–2)")
+    ax2.legend(loc="upper left", ncol=3, borderpad=0.4)
+
+    fig.suptitle(
+        "Commitment Tuning: Unifying RLVR ($q=0$) and Latent-Trace MLE ($q=1$) via One Scalar $q$",
+        fontsize=12.6, fontweight="bold", color=TEXT, y=0.955,
+    )
+    fig.subplots_adjust(left=0.075, right=0.985, top=0.80, bottom=0.16)
+    out = ASSETS / "tsallis_continuum.png"
+    fig.savefig(out, dpi=220, facecolor=BG)
+    plt.close(fig)
+    print(f"Wrote {out}")
+
+
+def make_cold_start_escape() -> None:
+    rows = load_jsonl(LOGS / "sweep_opt_c_q075_100.jsonl")
+    fig, axes = plt.subplots(1, 3, figsize=(13.6, 4.35), dpi=220)
+
+    series = {}
+    for q in (0.75, 1.0):
+        ts = sorted([r for r in rows if r["type"] == "train_step" and r["q"] == q], key=lambda r: r["step"])
+        series[q] = {
+            "step": np.array([r["step"] for r in ts]),
+            "lw_bar": np.array([r["log_w_bar_mean"] for r in ts]),
+            "lw_max": np.array([r["log_w_max"] for r in ts]),
+            "gn": np.array([r["grad_norm_pre_clip"] for r in ts]),
+            "resp": np.array([r["mean_resp_tokens"] for r in ts]),
+            "stop_frac": np.array([
+                100.0 * r["stop_reasons"].get("stop_151668", 0) / max(sum(r["stop_reasons"].values()), 1)
+                for r in ts
+            ]),
+        }
+
+    # Panel A: log_w_bar_mean & log_w_max
+    ax = axes[0]
+    for q, col, lbl in [(0.75, C_Q75, "$q = 0.75$"), (1.0, C_Q100, "$q = 1.00$")]:
+        s = series[q]
+        ax.plot(s["step"], s["lw_bar"], color=col, linewidth=2.4, label=f"{lbl} mean")
+        ax.plot(s["step"], s["lw_max"], color=col, linewidth=1.2, linestyle="--", alpha=0.75, label=f"{lbl} max")
+    ax.axvspan(30, 40, color="#d1fae5", alpha=0.55, zorder=0)
+    ax.text(35, -31.5, "Escape cliff\n(steps 30–40)", fontsize=7.6, ha="center", color="#065f46",
+            va="center", bbox=dict(boxstyle="round,pad=0.2", fc="#ecfdf5", ec="#6ee7b7", lw=0.7))
+    ax.set_xlabel("Training step (bs=32, M=8, max=512)")
+    ax.set_ylabel(r"Answer log-likelihood  $\log \bar{w}_M$  (nats)")
+    ax.set_title("A.  Phase Transition in Answer Likelihood")
+    ax.set_xlim(1, 50)
+    ax.set_ylim(-51, 3)
+    ax.grid(True, alpha=0.9)
+    ax.legend(loc="lower right", ncol=2, fontsize=7.6)
+
+    # Panel B: Pre-clip gradient norm (log scale)
+    ax = axes[1]
+    for q, col, lbl in [(0.75, C_Q75, "$q = 0.75$"), (1.0, C_Q100, "$q = 1.00$")]:
+        s = series[q]
+        ax.semilogy(s["step"], s["gn"], color=col, linewidth=2.4, label=lbl)
+    ax.axhline(1.0, color=C_ACCENT, linestyle=":", linewidth=1.6, label="grad_clip = 1.0")
+    ax.annotate("7,900× gap\nat step 1\n(283 vs 0.036)", xy=(1.5, 0.036), xytext=(10, 0.08),
+                arrowprops=dict(arrowstyle="->", color=MUTED, lw=0.9),
+                fontsize=7.6, color=TEXT, bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#cbd5e1"))
+    ax.set_xlabel("Training step")
+    ax.set_ylabel(r"Pre-clip gradient norm  $\|\nabla_\theta \mathcal{L}\|$")
+    ax.set_title("B.  Log-Space Stability & Clipping Effect")
+    ax.set_xlim(1, 50)
+    ax.set_ylim(0.015, 700)
+    ax.grid(True, which="major", alpha=0.9)
+    ax.grid(True, which="minor", alpha=0.28, linestyle=":")
+    ax.legend(loc="center right", fontsize=8)
+
+    # Panel C: </think> termination rate
+    ax = axes[2]
+    for q, col, lbl in [(0.75, C_Q75, "$q = 0.75$"), (1.0, C_Q100, "$q = 1.00$")]:
+        s = series[q]
+        ax.plot(s["step"], s["stop_frac"], color=col, linewidth=2.3, label=f"{lbl}")
+    ax.axvspan(30, 40, color="#d1fae5", alpha=0.55, zorder=0)
+    ax.set_xlabel("Training step")
+    ax.set_ylabel("Rollouts emitting </think> (%)")
+    ax.set_title("C.  Cold-Start Format Crystallization")
+    ax.set_xlim(1, 50)
+    ax.set_ylim(25, 92)
+    ax.grid(True, alpha=0.9)
+    ax.legend(loc="upper left", fontsize=8.3)
+
+    fig.suptitle(
+        "Measured Cold-Start Dynamics — Qwen/Qwen3-0.6B on FinQA (Single NVIDIA L4, Zero Task Prompts)",
+        fontsize=12.4, fontweight="bold", color=TEXT, y=0.955,
+    )
+    fig.subplots_adjust(left=0.058, right=0.985, top=0.79, bottom=0.155, wspace=0.27)
+    out = ASSETS / "cold_start_escape.png"
+    fig.savefig(out, dpi=220, facecolor=BG)
+    plt.close(fig)
+    print(f"Wrote {out}")
+
+
+def make_eval_and_systems() -> None:
+    rows = load_jsonl(LOGS / "sweep_opt_c_q075_100.jsonl")
+    ev = {(r["q"], r["step"]): r for r in rows if r["type"] == "eval"}
+    b1 = [r for r in load_jsonl(LOGS / "bench_l4_1step_metrics.jsonl") if r["type"] == "train_step"][0]
+    b2 = [r for r in load_jsonl(LOGS / "bench_l4_opt_c_metrics.jsonl") if r["type"] == "train_step" and r["step"] == 2][0]
+
+    fig = plt.figure(figsize=(11.8, 4.4), dpi=220)
+    gs = gridspec.GridSpec(1, 2, width_ratios=[1.05, 1.0], wspace=0.40)
+
+    # Left: Eval jump step 25 -> 50 (q=0.75 vs q=1.00)
+    ax1 = fig.add_subplot(gs[0])
+    metrics = [("p@1", "p@1 (%)"), ("m@16", "m@16 (%)"), ("p@16", "p@16 (%)"), ("answer_parse_rate", "Parse (%)")]
+    x = np.arange(len(metrics))
+    w = 0.28
+
+    def get_val(q: float, step: int, key: str) -> float:
+        v = ev[(q, step)][key]
+        return v * 100.0 if key == "answer_parse_rate" else v
+
+    v75 = [get_val(0.75, 50, k) for k, _ in metrics]
+    v100 = [get_val(1.0, 50, k) for k, _ in metrics]
+
+    bars75 = ax1.bar(x - w / 2, v75, width=w, color=C_Q75, edgecolor="white", linewidth=0.7, label="$q = 0.75$ (step 50)")
+    bars100 = ax1.bar(x + w / 2, v100, width=w, color=C_Q100, edgecolor="white", linewidth=0.7, label="$q = 1.00$ (step 50)")
+    ax1.axhline(0.0, color=TEXT, linewidth=0.8)
+
+    for bars in (bars75, bars100):
+        for b in bars:
+            h = b.get_height()
+            ax1.text(b.get_x() + b.get_width() / 2, h + 1.3, f"{h:.1f}", ha="center", va="bottom",
+                     fontsize=8.2, fontweight="bold", color=TEXT)
+
+    ax1.text(0.5, 0.93, "Note: both scored 0.0% on all 4 metrics at step 25",
+             transform=ax1.transAxes, ha="center", va="top", fontsize=7.9, color=MUTED,
+             bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#cbd5e1"))
+
+    ax1.set_xticks(x)
+    ax1.set_xticklabels([lbl for _, lbl in metrics], fontsize=9.2)
+    ax1.set_ylim(0, 92)
+    ax1.grid(True, axis="y", alpha=0.9)
+    ax1.set_ylabel("FinQA Dev Score (128 prompts × 16 samples)")
+    ax1.set_title("A.  Cold-Start Eval After 50 Steps (0% → Escape)")
+    ax1.legend(loc="upper left", bbox_to_anchor=(0.0, 0.83), fontsize=8.3)
+
+    # Right: Single-L4 step-time breakdown (proto vs optimized Option C)
+    ax2 = fig.add_subplot(gs[1])
+    cats = ["vLLM Proto\n(bs=64, M=16,\nmax=1024)", "Optimized Opt. C\n(bs=32, M=8,\nmax=512)"]
+    y = np.arange(len(cats))
+    gen = np.array([b1["gen_sec"], b2["gen_sec"]])
+    score = np.array([b1["score_sec"], b2["score_sec"]])
+    bwd = np.array([b1["bwd_sec"], b2["bwd_sec"]])
+    opt = np.array([b1["opt_sec"] + b1["sync_sec"], b2["opt_sec"] + b2["sync_sec"]])
+
+    h = 0.48
+    ax2.barh(y, gen, height=h, color="#0ea5e9", edgecolor="white", label="vLLM rollout")
+    ax2.barh(y, score, left=gen, height=h, color="#8b5cf6", edgecolor="white", label="Suffix scoring")
+    ax2.barh(y, bwd, left=gen + score, height=h, color=C_Q75, edgecolor="white", label="Packed backward")
+    ax2.barh(y, opt, left=gen + score + bwd, height=h, color=C_Q100, edgecolor="white", label="CPU AdamW + sync")
+
+    for i, total in enumerate(gen + score + bwd + opt):
+        ax2.text(total + 18, y[i], f"{total:.0f}s\n({total/60:.1f} min)", va="center", fontsize=8.5,
+                 fontweight="bold", color=TEXT)
+
+    ax2.set_yticks(y)
+    ax2.set_yticklabels(cats, fontsize=8.6)
+    ax2.invert_yaxis()
+    ax2.set_xlim(0, 1140)
+    ax2.grid(True, axis="x", alpha=0.9)
+    ax2.set_xlabel("Wall time per optimizer step (seconds, NVIDIA L4)")
+    ax2.set_title("B.  Single-L4 Step-Time Breakdown (Measured)")
+    ax2.legend(loc="lower right", fontsize=8.0, ncol=2)
+
+    fig.suptitle(
+        "Measured FinQA Cold-Start Evaluation & Single-GPU Engineering Profile",
+        fontsize=12.4, fontweight="bold", color=TEXT, y=0.955,
+    )
+    fig.subplots_adjust(left=0.068, right=0.985, top=0.80, bottom=0.16)
+    out = ASSETS / "eval_and_systems.png"
+    fig.savefig(out, dpi=220, facecolor=BG)
+    plt.close(fig)
+    print(f"Wrote {out}")
+
+
+def main() -> None:
+    make_tsallis_continuum()
+    make_cold_start_escape()
+    make_eval_and_systems()
+
+
+if __name__ == "__main__":
+    main()

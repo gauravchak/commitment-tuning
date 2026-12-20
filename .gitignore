@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.so
+.DS_Store
+.venv/
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+finqa_cache/
+metrics*.jsonl
+!logs/*.jsonl
