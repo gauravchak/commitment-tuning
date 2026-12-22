@@ -135,17 +135,17 @@ def make_tsallis_continuum() -> None:
 
 
 def make_cold_start_escape() -> None:
-    rows = load_jsonl(LOGS / "sweep_opt_c_q075_100.jsonl")
-    fig, axes = plt.subplots(1, 3, figsize=(13.6, 4.35), dpi=220)
+    rows = load_jsonl(LOGS / "sweep_opt_c_q000_050.jsonl") + load_jsonl(LOGS / "sweep_opt_c_q075_100.jsonl")
+    fig, axes = plt.subplots(1, 3, figsize=(14.0, 4.5), dpi=220)
 
     series = {}
-    for q in (0.75, 1.0):
+    for q in (0.0, 0.5, 0.75, 1.0):
         ts = sorted([r for r in rows if r["type"] == "train_step" and r["q"] == q], key=lambda r: r["step"])
         series[q] = {
             "step": np.array([r["step"] for r in ts]),
             "lw_bar": np.array([r["log_w_bar_mean"] for r in ts]),
             "lw_max": np.array([r["log_w_max"] for r in ts]),
-            "gn": np.array([r["grad_norm_pre_clip"] for r in ts]),
+            "gn": np.array([max(r["grad_norm_pre_clip"], 1e-12) for r in ts]),
             "resp": np.array([r["mean_resp_tokens"] for r in ts]),
             "stop_frac": np.array([
                 100.0 * r["stop_reasons"].get("stop_151668", 0) / max(sum(r["stop_reasons"].values()), 1)
@@ -153,57 +153,63 @@ def make_cold_start_escape() -> None:
             ]),
         }
 
-    # Panel A: log_w_bar_mean & log_w_max
-    ax = axes[0]
-    for q, col, lbl in [(0.75, C_Q75, "$q = 0.75$"), (1.0, C_Q100, "$q = 1.00$")]:
-        s = series[q]
-        ax.plot(s["step"], s["lw_bar"], color=col, linewidth=2.4, label=f"{lbl} mean")
-        ax.plot(s["step"], s["lw_max"], color=col, linewidth=1.2, linestyle="--", alpha=0.75, label=f"{lbl} max")
-    ax.axvspan(30, 40, color="#d1fae5", alpha=0.55, zorder=0)
-    ax.text(35, -31.5, "Escape cliff\n(steps 30–40)", fontsize=7.6, ha="center", color="#065f46",
-            va="center", bbox=dict(boxstyle="round,pad=0.2", fc="#ecfdf5", ec="#6ee7b7", lw=0.7))
-    ax.set_xlabel("Training step (bs=32, M=8, max=512)")
-    ax.set_ylabel(r"Answer log-likelihood  $\log \bar{w}_M$  (nats)")
-    ax.set_title("A.  Phase Transition in Answer Likelihood")
-    ax.set_xlim(1, 50)
-    ax.set_ylim(-51, 3)
-    ax.grid(True, alpha=0.9)
-    ax.legend(loc="lower right", ncol=2, fontsize=7.6)
+    styles = [
+        (0.0,  C_Q0,   "--", 1.8, "$q = 0.00$ (stalled)"),
+        (0.5,  C_Q50,  "-.", 2.0, "$q = 0.50$ (creeping)"),
+        (0.75, C_Q75,  "-",  2.5, "$q = 0.75$ (escaped)"),
+        (1.0,  C_Q100, "-",  2.3, "$q = 1.00$ (escaped)"),
+    ]
 
-    # Panel B: Pre-clip gradient norm (log scale)
-    ax = axes[1]
-    for q, col, lbl in [(0.75, C_Q75, "$q = 0.75$"), (1.0, C_Q100, "$q = 1.00$")]:
+    # Panel A: log_w_bar_mean across all 4 q values
+    ax = axes[0]
+    for q, col, ls, lw, lbl in styles:
         s = series[q]
-        ax.semilogy(s["step"], s["gn"], color=col, linewidth=2.4, label=lbl)
+        ax.plot(s["step"], s["lw_bar"], color=col, linestyle=ls, linewidth=lw, label=lbl)
+    ax.axvspan(30, 40, color="#d1fae5", alpha=0.5, zorder=0)
+    ax.text(35, -39.5, "Escape cliff\n(q≥0.75:\nsteps 30–40)", fontsize=7.3, ha="center", color="#065f46",
+            va="center", bbox=dict(boxstyle="round,pad=0.18", fc="#ecfdf5", ec="#6ee7b7", lw=0.7))
+    ax.set_xlabel("Training step (bs=32, M=8, max=512)")
+    ax.set_ylabel(r"Mean answer log-likelihood  $\log \bar{w}_M$  (nats)")
+    ax.set_title("A.  4-Point Phase Transition (Mean log w)")
+    ax.set_xlim(1, 50)
+    ax.set_ylim(-55, -2)
+    ax.grid(True, alpha=0.9)
+    ax.legend(loc="upper left", fontsize=7.5)
+
+    # Panel B: Pre-clip gradient norm (log scale across 15 orders of magnitude!)
+    ax = axes[1]
+    for q, col, ls, lw, lbl in styles:
+        s = series[q]
+        ax.semilogy(s["step"], s["gn"], color=col, linestyle=ls, linewidth=lw, label=lbl)
     ax.axhline(1.0, color=C_ACCENT, linestyle=":", linewidth=1.6, label="grad_clip = 1.0")
-    ax.annotate("7,900× gap\nat step 1\n(283 vs 0.036)", xy=(1.5, 0.036), xytext=(10, 0.08),
-                arrowprops=dict(arrowstyle="->", color=MUTED, lw=0.9),
-                fontsize=7.6, color=TEXT, bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#cbd5e1"))
+    ax.axhline(1e-8, color="#64748b", linestyle=":", linewidth=1.1, alpha=0.8)
+    ax.text(2.5, 2.8e-8, r"AdamW $\epsilon = 10^{-8}$ (q=0.0 underflows)", fontsize=7.1, color=MUTED)
+    ax.text(2.5, 2.0e-12, "q=0.0 logged 0.0\n(plotted at 1e-12 floor)", fontsize=7.0, color="#64748b")
     ax.set_xlabel("Training step")
     ax.set_ylabel(r"Pre-clip gradient norm  $\|\nabla_\theta \mathcal{L}\|$")
-    ax.set_title("B.  Log-Space Stability & Clipping Effect")
+    ax.set_title("B.  15-Order-of-Magnitude Gradient Span")
     ax.set_xlim(1, 50)
-    ax.set_ylim(0.015, 700)
+    ax.set_ylim(5e-13, 1.5e3)
     ax.grid(True, which="major", alpha=0.9)
-    ax.grid(True, which="minor", alpha=0.28, linestyle=":")
-    ax.legend(loc="center right", fontsize=8)
+    ax.grid(True, which="minor", alpha=0.22, linestyle=":")
+    ax.legend(loc="center right", bbox_to_anchor=(1.0, 0.34), fontsize=7.3)
 
     # Panel C: </think> termination rate
     ax = axes[2]
-    for q, col, lbl in [(0.75, C_Q75, "$q = 0.75$"), (1.0, C_Q100, "$q = 1.00$")]:
+    for q, col, ls, lw, lbl in styles:
         s = series[q]
-        ax.plot(s["step"], s["stop_frac"], color=col, linewidth=2.3, label=f"{lbl}")
-    ax.axvspan(30, 40, color="#d1fae5", alpha=0.55, zorder=0)
+        ax.plot(s["step"], s["stop_frac"], color=col, linestyle=ls, linewidth=lw, label=lbl)
+    ax.axvspan(30, 40, color="#d1fae5", alpha=0.5, zorder=0)
     ax.set_xlabel("Training step")
     ax.set_ylabel("Rollouts emitting </think> (%)")
     ax.set_title("C.  Cold-Start Format Crystallization")
     ax.set_xlim(1, 50)
     ax.set_ylim(25, 92)
     ax.grid(True, alpha=0.9)
-    ax.legend(loc="upper left", fontsize=8.3)
+    ax.legend(loc="upper left", fontsize=7.5)
 
     fig.suptitle(
-        "Measured Cold-Start Dynamics — Qwen/Qwen3-0.6B on FinQA (Single NVIDIA L4, Zero Task Prompts)",
+        "Complete 4-Point Cold-Start Sweep — Qwen/Qwen3-0.6B on FinQA (Single NVIDIA L4, Zero Task Prompts)",
         fontsize=12.4, fontweight="bold", color=TEXT, y=0.955,
     )
     fig.subplots_adjust(left=0.058, right=0.985, top=0.79, bottom=0.155, wspace=0.27)
@@ -214,48 +220,51 @@ def make_cold_start_escape() -> None:
 
 
 def make_eval_and_systems() -> None:
-    rows = load_jsonl(LOGS / "sweep_opt_c_q075_100.jsonl")
+    rows = load_jsonl(LOGS / "sweep_opt_c_q000_050.jsonl") + load_jsonl(LOGS / "sweep_opt_c_q075_100.jsonl")
     ev = {(r["q"], r["step"]): r for r in rows if r["type"] == "eval"}
     b1 = [r for r in load_jsonl(LOGS / "bench_l4_1step_metrics.jsonl") if r["type"] == "train_step"][0]
     b2 = [r for r in load_jsonl(LOGS / "bench_l4_opt_c_metrics.jsonl") if r["type"] == "train_step" and r["step"] == 2][0]
 
-    fig = plt.figure(figsize=(11.8, 4.4), dpi=220)
-    gs = gridspec.GridSpec(1, 2, width_ratios=[1.05, 1.0], wspace=0.40)
+    fig = plt.figure(figsize=(12.2, 4.45), dpi=220)
+    gs = gridspec.GridSpec(1, 2, width_ratios=[1.15, 1.0], wspace=0.39)
 
-    # Left: Eval jump step 25 -> 50 (q=0.75 vs q=1.00)
+    # Left: Step-50 eval across all 4 q values
     ax1 = fig.add_subplot(gs[0])
     metrics = [("p@1", "p@1 (%)"), ("m@16", "m@16 (%)"), ("p@16", "p@16 (%)"), ("answer_parse_rate", "Parse (%)")]
     x = np.arange(len(metrics))
-    w = 0.28
+    w = 0.19
 
     def get_val(q: float, step: int, key: str) -> float:
         v = ev[(q, step)][key]
         return v * 100.0 if key == "answer_parse_rate" else v
 
-    v75 = [get_val(0.75, 50, k) for k, _ in metrics]
-    v100 = [get_val(1.0, 50, k) for k, _ in metrics]
-
-    bars75 = ax1.bar(x - w / 2, v75, width=w, color=C_Q75, edgecolor="white", linewidth=0.7, label="$q = 0.75$ (step 50)")
-    bars100 = ax1.bar(x + w / 2, v100, width=w, color=C_Q100, edgecolor="white", linewidth=0.7, label="$q = 1.00$ (step 50)")
+    q_meta = [
+        (0.0,  -1.5 * w, C_Q0,   "q = 0.00"),
+        (0.5,  -0.5 * w, C_Q50,  "q = 0.50"),
+        (0.75, +0.5 * w, C_Q75,  "q = 0.75"),
+        (1.0,  +1.5 * w, C_Q100, "q = 1.00"),
+    ]
+    for q, offset, col, lbl in q_meta:
+        vals = [get_val(q, 50, k) for k, _ in metrics]
+        bars = ax1.bar(x + offset, vals, width=w, color=col, edgecolor="white", linewidth=0.6, label=lbl)
+        if q in (0.75, 1.0):
+            for b in bars:
+                h = b.get_height()
+                dx = -0.02 if q == 0.75 else 0.02
+                ax1.text(b.get_x() + b.get_width() / 2 + dx, h + 1.4, f"{h:.1f}", ha="center", va="bottom",
+                         fontsize=6.6, fontweight="bold", color=TEXT)
     ax1.axhline(0.0, color=TEXT, linewidth=0.8)
-
-    for bars in (bars75, bars100):
-        for b in bars:
-            h = b.get_height()
-            ax1.text(b.get_x() + b.get_width() / 2, h + 1.3, f"{h:.1f}", ha="center", va="bottom",
-                     fontsize=8.2, fontweight="bold", color=TEXT)
-
-    ax1.text(0.5, 0.93, "Note: both scored 0.0% on all 4 metrics at step 25",
-             transform=ax1.transAxes, ha="center", va="top", fontsize=7.9, color=MUTED,
-             bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#cbd5e1"))
+    ax1.text(0.5, 0.94, "Step 25: 0.0% across all q  |  Step 50: q=0.00 & q=0.50 still 0.0%",
+             transform=ax1.transAxes, ha="center", va="top", fontsize=7.4, color=MUTED,
+             bbox=dict(boxstyle="round,pad=0.22", fc="white", ec="#cbd5e1"))
 
     ax1.set_xticks(x)
     ax1.set_xticklabels([lbl for _, lbl in metrics], fontsize=9.2)
-    ax1.set_ylim(0, 92)
+    ax1.set_ylim(0, 94)
     ax1.grid(True, axis="y", alpha=0.9)
     ax1.set_ylabel("FinQA Dev Score (128 prompts × 16 samples)")
-    ax1.set_title("A.  Cold-Start Eval After 50 Steps (0% → Escape)")
-    ax1.legend(loc="upper left", bbox_to_anchor=(0.0, 0.83), fontsize=8.3)
+    ax1.set_title("A.  4-Point Cold-Start Eval at Step 50")
+    ax1.legend(loc="upper left", bbox_to_anchor=(0.0, 0.84), ncol=2, fontsize=7.8)
 
     # Right: Single-L4 step-time breakdown (proto vs optimized Option C)
     ax2 = fig.add_subplot(gs[1])

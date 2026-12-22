@@ -36,20 +36,20 @@ Training starts **completely cold**: system prompt `"You are a helpful assistant
 </p>
 
 ### What the Curves Reveal
-1. **Two-phase cold-start escape (Panel A):** From steps 1 to 25, exact-match eval accuracy is **`0.0%`**, yet answer log-likelihood $\log \bar{w}_M$ climbs steadily by **+16 nats** (`-47 → -30`) as the model discovers `</think>\n<answer>...</answer>` structure. Between **steps 30 and 40**, a sharp transition kicks in (`-24 → -9`, best sample reaching **`-0.04`**).
-2. **A subtle `grad_clip` observation (Panel B):** At step 1, `q = 1.00` has a pre-clip gradient norm of **`283.0`** — **7,900× larger** than `q = 0.75` (**`0.036`**). Clipping at `1.0` caps `q = 1.00` from step 1 while letting `q = 0.75` ramp naturally up to step ~22 — yet both cross the escape cliff at the same step window, and **`q = 0.75` already edges `q = 1.00` on `p@1` (`11.28%` vs `10.84%`)**.
-3. **Format crystallization (Panel C):** The fraction of rollouts voluntarily terminating with `</think>` jumps from `~38–45%` to **`~75–82%`**, tightening average trace length from `~460` → `352–382` tokens.
+1. **Two-phase cold-start escape (Panel A):** Across all 4 commitment settings, `q = 0.00` stays frozen at `-48` nats (`0.0%`). `q = 0.50` creeps slowly (`-47.4 → -25.6` nats, still `0.0%` at step 50). Both **`q = 0.75` and `q = 1.00`** climb +16 nats during format discovery (steps 1–25, still `0.0%` exact match), then cross a sharp **escape cliff between steps 30 and 40** (`-24 → -9`, best sample reaching `-0.04`).
+2. **A subtle `grad_clip` + AdamW $\epsilon$ finding (Panel B):** Gradient norms span **15 orders of magnitude** across $q \in [0, 1]$. At `q = 0.00`, gradients underflow below AdamW's $\epsilon = 10^{-8}$ (`0.0` logged), completely freezing learning. At `q = 0.50`, `grad_norm` starts at `2.3e-5` ($\gg \epsilon$), so AdamW's scale-invariance lets it creep slowly upward. Meanwhile, `q = 1.00` starts at **`283.0`** (**7,900× larger** than `q = 0.75`'s **`0.036`**) and hits `grad_clip = 1.0` from step 1 — yet both `q = 0.75` and `q = 1.00` escape in the same window, and **`q = 0.75` edges `q = 1.00` on `p@1` (`11.28%` vs `10.84%`)**.
+3. **Format crystallization (Panel C):** The fraction of rollouts voluntarily terminating with `</think>` rises from `~38–45%` to **`~75–82%`** for `q ≥ 0.75`, tightening average trace length from `~460` → `352–382` tokens.
 
 ### Mini-Sweep Results (`bs=32`, `M=8`, `max_think=512`, `lr=5e-7`, 50 steps)
 
 | `q` | Status | Step 25 `p@1 / m@16 / p@16` | Step 50 `p@1` | Step 50 `m@16` | Step 50 `p@16` | Parse Rate | Log File |
 |---:|---|---:|---:|---:|---:|---:|---|
-| `0.00` | Pending (Colab 503) | — | — | — | — | — | — |
-| `0.50` | Pending (Colab 503) | — | — | — | — | — | — |
+| `0.00` | **Done** (`3.3 hr`, ~9.0 CU) | `0.0 / 0.0 / 0.0` | `0.00%` | `0.00%` | `0.00%` | `0.0%` | [`sweep_opt_c_q000_050.jsonl`](logs/sweep_opt_c_q000_050.jsonl) |
+| `0.50` | **Done** (`3.2 hr`, ~8.8 CU) | `0.0 / 0.0 / 0.0` | `0.00%` | `0.00%` | `0.00%` | `0.0%` | [`sweep_opt_c_q000_050.jsonl`](logs/sweep_opt_c_q000_050.jsonl) |
 | **`0.75`** | **Done** (`3.2 hr`, ~8.7 CU) | `0.0 / 0.0 / 0.0` | **`11.28%`** | `21.09%` | `35.94%` | `63.1%` | [`sweep_opt_c_q075_100.jsonl`](logs/sweep_opt_c_q075_100.jsonl) |
 | **`1.00`** | **Done** (`3.1 hr`, ~8.5 CU) | `0.0 / 0.0 / 0.0` | `10.84%` | **`23.44%`** | **`38.28%`** | **`74.6%`** | [`sweep_opt_c_q075_100.jsonl`](logs/sweep_opt_c_q075_100.jsonl) |
 
-*Evaluated on 128 FinQA dev prompts × 16 samples using the paper's reshaped reward (last `<answer>...</answer>` after `</think>`, exact verbatim match). `q = 0.00` and `q = 0.50` will be appended once Colab L4/G4 capacity clears.*
+*Evaluated on 128 FinQA dev prompts × 16 samples using the paper's reshaped reward (last `<answer>...</answer>` after `</think>`, exact verbatim match). RQ2 (`--noise-frac 0.2`, `q = 0.75` vs `1.00`) is running next.*
 
 <p align="center">
   <img src="assets/eval_and_systems.png" width="100%" alt="Cold-start evaluation bars and single-L4 systems breakdown" />
@@ -128,10 +128,9 @@ commitment-tuning/
 ---
 
 ## Planned Follow-Ups
-1. Complete **`q = 0.00`** and **`q = 0.50`** on L4 to finish the 4-point cold-start curve.
-2. Run **RQ2 (20% answer-swap noise)** comparing `q = 0.75` vs `q = 1.00`.
-3. Isolate **unclipped vs clipped (`grad_clip=1.0`)** dynamics on `q = 0.75` vs `q = 1.00`.
-4. Test **annealed $q$ schedules** ($1.0 \to 0.75 \to 0.0$, explicitly left as future work in Sec. 5.1 of the paper).
+1. **RQ2 (20% answer-swap noise, running now):** comparing `q = 0.75` vs `q = 1.00`.
+2. Isolate **unclipped vs clipped (`grad_clip=1.0`)** dynamics on `q = 0.75` vs `q = 1.00`.
+3. Test **annealed $q$ schedules** ($1.0 \to 0.75 \to 0.0$, explicitly left as future work in Sec. 5.1 of the paper).
 
 ---
 
