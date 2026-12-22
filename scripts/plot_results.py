@@ -305,10 +305,53 @@ def make_eval_and_systems() -> None:
     print(f"Wrote {out}")
 
 
+def render_equation(filename: str, tex_lines: list[str], fontsize: int = 16, width: float = 9.2, height: float = 1.15) -> None:
+    """Render display math to light + dark PNGs so GitHub mobile renders crisply."""
+    for theme, fg, bg in [("light", "#0f172a", "#ffffff"), ("dark", "#e6edf3", "#0d1117")]:
+        fig = plt.figure(figsize=(width, height), dpi=220, facecolor=bg)
+        fig.patch.set_facecolor(bg)
+        n = len(tex_lines)
+        for i, line in enumerate(tex_lines):
+            y = 0.5 if n == 1 else (0.72 - i * 0.44)
+            fig.text(0.5, y, line, ha="center", va="center", fontsize=fontsize, color=fg)
+        out = ASSETS / f"{filename}_{theme}.png"
+        fig.savefig(out, dpi=220, facecolor=bg)
+        plt.close(fig)
+        print(f"Wrote {out}")
+
+
+def make_equation_images() -> None:
+    render_equation(
+        "eq_tsallis",
+        [
+            r"$\nabla_{\theta}\,\ell_q(x^*, y^*) \;=\; -P_{\theta}^{-q}\,\nabla_{\theta} P_{\theta}, \qquad "
+            r"P_{\theta} \;=\; \sum_{z}\, p_{\theta}(z \mid x^*)\, p_{\theta}(y^* \mid x^*, z)$"
+        ],
+        fontsize=15.5,
+        width=9.2,
+        height=0.95,
+    )
+    render_equation(
+        "eq_garl",
+        [
+            r"$\hat{g} \;=\; -\frac{1}{M}\sum_{m=1}^{M}\left["
+            r"\frac{w_m / \bar{w}_M^{\,q} - \bar{w}_{\neg m}^{\,1-q}}{M^{q}}"
+            r"\,\nabla_{\theta}\log p_{\theta}(z^{(m)} \mid x^*)"
+            r"\;+\;\frac{w_m}{M^{q}\,\bar{w}_M^{\,q}}"
+            r"\,\nabla_{\theta}\log p_{\theta}(y^* \mid x^*, z^{(m)})"
+            r"\right]$"
+        ],
+        fontsize=14.2,
+        width=10.6,
+        height=1.25,
+    )
+
+
 def main() -> None:
     make_tsallis_continuum()
     make_cold_start_escape()
     make_eval_and_systems()
+    make_equation_images()
 
 
 if __name__ == "__main__":
