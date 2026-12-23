@@ -603,11 +603,46 @@ def vllm_evaluate(
 # Main training loop (supports single --q or multi --q-list in one VM)
 # ---------------------------------------------------------------------------
 
+def parse_q_schedule(spec: str, total_steps: int) -> list[float]:
+    """Parse 1-indexed inclusive step ranges like '1-20:1.0,21-40:0.75,41-50:0.0'."""
+    schedule: list[float | None] = [None] * total_steps
+    for raw in spec.split(","):
+        tok = raw.strip()
+        if not tok:
+            continue
+        if ":" not in tok:
+            raise ValueError(f"Invalid q-schedule entry '{tok}' (expected start-end:q or step:q).")
+        rng_s, q_s = tok.split(":", 1)
+        q_val = float(q_s.strip())
+        if not (0.0 <= q_val <= 1.0):
+            raise ValueError(f"q-schedule value must be in [0, 1], got {q_val} in '{tok}'.")
+        if "-" in rng_s:
+            a_s, b_s = rng_s.split("-", 1)
+            start, end = int(a_s.strip()), int(b_s.strip())
+        else:
+            start = end = int(rng_s.strip())
+        if start < 1 or end < start or end > total_steps:
+            raise ValueError(f"Invalid step range {start}-{end} for total_steps={total_steps}.")
+        for s in range(start, end + 1):
+            if schedule[s - 1] is not None:
+                raise ValueError(f"Overlapping q-schedule at step {s}.")
+            schedule[s - 1] = q_val
+    missing = [i + 1 for i, v in enumerate(schedule) if v is None]
+    if missing:
+        raise ValueError(f"q-schedule missing steps (first few): {missing[:10]}")
+    return [float(v) for v in schedule]  # type: ignore[arg-type]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--q", type=float, default=0.75)
     parser.add_argument("--q-list", default="", help="Comma-separated q values to run sequentially in one VM")
+    parser.add_argument(
+        "--q-schedule",
+        default="",
+        help="Optional 1-indexed per-step schedule, e.g. '1-20:1.0,21-40:0.75,41-50:0.0' (mutually exclusive with --q-list)",
+    )
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--rollouts", type=int, default=16)
     parser.add_argument("--epochs", type=int, default=1)
@@ -637,6 +672,8 @@ def main() -> None:
     parser.add_argument("--data-dir", default="/tmp/finqa_cache")
     args = parser.parse_args()
 
+    if args.q_schedule and args.q_list:
+        raise ValueError("--q-schedule and --q-list are mutually exclusive.")
     q_values = [float(x) for x in args.q_list.split(",") if x.strip()] if args.q_list else [args.q]
 
     t_start = time.perf_counter()
@@ -745,8 +782,10 @@ def main() -> None:
         for st in range(0, len(ep_items) - args.batch_size + 1, args.batch_size):
             schedule.append(ep_items[st : st + args.batch_size])
     total_steps = len(schedule) if args.max_steps <= 0 else min(args.max_steps, len(schedule))
+    step_q_override = parse_q_schedule(args.q_schedule, total_steps) if args.q_schedule else None
 
     for q_idx, q in enumerate(q_values):
+        q_label: float | str = args.q_schedule if step_q_override is not None else q
         t_q_start = time.perf_counter()
         # Reset weights & AdamW to exact initial state before each q.
         with torch.no_grad():
@@ -760,7 +799,7 @@ def main() -> None:
         torch.cuda.reset_peak_memory_stats()
 
         sync_sec0 = sync_weights_to_vllm(llm, model, verify=(q_idx == 0))
-        print(f"\n[run] Starting q={q} ({q_idx+1}/{len(q_values)}) | {total_steps} steps | reset+sync={sync_sec0:.2f}s", flush=True)
+        print(f"\n[run] Starting q={q_label} ({q_idx+1}/{len(q_values)}) | {total_steps} steps | reset+sync={sync_sec0:.2f}s", flush=True)
 
         log_row(
             {
@@ -768,7 +807,8 @@ def main() -> None:
                 "gpu": gpu_name,
                 "vram_total_gb": round(vram_gb, 2),
                 "model": args.model,
-                "q": q,
+                "q": q_label,
+                "q_schedule": args.q_schedule or None,
                 "batch_size": args.batch_size,
                 "rollouts": args.rollouts,
                 "epochs": args.epochs,
@@ -796,6 +836,7 @@ def main() -> None:
 
         for step_idx in range(total_steps):
             step = step_idx + 1
+            step_q = step_q_override[step_idx] if step_q_override is not None else q
             t_step = time.perf_counter()
             batch = schedule[step_idx]
             prompt_texts = [build_prompt_text(tokenizer, it["example"]) for it in batch]
@@ -880,7 +921,7 @@ def main() -> None:
             lw_maxs = []
             neg_inf_cnt = 0
             for i in range(len(batch)):
-                c = garl_coefficients_logspace(torch.tensor(log_w_by_prompt[i], dtype=torch.float64), q)
+                c = garl_coefficients_logspace(torch.tensor(log_w_by_prompt[i], dtype=torch.float64), step_q)
                 lw_bars.append(c["log_w_bar"])
                 lw_mins.append(c["log_w_min"])
                 lw_maxs.append(c["log_w_max"])
@@ -918,8 +959,8 @@ def main() -> None:
             for cp, ga in zip(cpu_params, gpu_grad_acc):
                 cp.grad = ga.to(device="cpu", dtype=torch.float32).mul_(inv_norm)
             grad_norm_pre = float(torch.nn.utils.clip_grad_norm_(cpu_params, args.grad_clip).item())
-            assert math.isfinite(grad_norm_pre), f"Non-finite grad_norm at q={q} step={step}: {grad_norm_pre}"
-            assert math.isfinite(step_loss), f"Non-finite loss at q={q} step={step}: {step_loss}"
+            assert math.isfinite(grad_norm_pre), f"Non-finite grad_norm at q={step_q} step={step}: {grad_norm_pre}"
+            assert math.isfinite(step_loss), f"Non-finite loss at q={step_q} step={step}: {step_loss}"
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
             with torch.no_grad():
@@ -936,7 +977,7 @@ def main() -> None:
             mean_lw_bar = sum(lw_bars) / len(lw_bars)
             row = {
                 "type": "train_step",
-                "q": q,
+                "q": step_q,
                 "step": step,
                 "loss": round(step_loss, 6),
                 "grad_norm_pre_clip": round(grad_norm_pre, 6),
@@ -972,7 +1013,7 @@ def main() -> None:
                     eval_items, args.eval_n, args.max_think_tokens, args.max_answer_tokens,
                     think_end_id, eos_only_ids,
                 )
-                log_row({"type": "eval", "q": q, "step": step, **ev})
+                log_row({"type": "eval", "q": q_label, "step": step, **ev})
                 mk = ev[f"m@{args.eval_n}"]
                 if mk >= best_m_at_k:
                     best_m_at_k = mk
@@ -982,7 +1023,7 @@ def main() -> None:
             {
                 "type": "summary",
                 "gpu": gpu_name,
-                "q": q,
+                "q": q_label,
                 "noise_frac": args.noise_frac,
                 "steps": total_steps,
                 "best_step": best_step,
@@ -993,7 +1034,7 @@ def main() -> None:
             }
         )
 
-    log_row({"type": "all_done", "q_values": q_values, "total_wall_sec": round(time.perf_counter() - t_start, 2)})
+    log_row({"type": "all_done", "q_values": [args.q_schedule] if args.q_schedule else q_values, "total_wall_sec": round(time.perf_counter() - t_start, 2)})
     print("===METRICS_JSONL_BEGIN===")
     print(out_path.read_text(encoding="utf-8").strip())
     print("===METRICS_JSONL_END===")
