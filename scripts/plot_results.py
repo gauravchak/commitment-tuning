@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Generate publication-quality README figures for Commitment Tuning replication.
 
-Reads measured JSONL logs from `logs/` and writes 3 high-DPI PNG figures into `assets/`:
+Reads measured JSONL logs from `logs/` and writes 4 high-DPI PNG figures into `assets/`:
   1. assets/tsallis_continuum.png   — Theoretical P_theta^(-q) amplification + paper targets
   2. assets/cold_start_escape.png   — Measured 50-step dynamics (q=0.75 vs q=1.0)
   3. assets/eval_and_systems.png    — Eval jump (step 25 -> 50) + single-L4 systems breakdown
+  4. assets/noise_robustness.png    — RQ2: clean vs 20%-noise accuracy & paper rel-Δ comparison
 """
 
 from __future__ import annotations
@@ -347,10 +348,125 @@ def make_equation_images() -> None:
     )
 
 
+def make_noise_robustness() -> None:
+    clean_rows = load_jsonl(LOGS / "sweep_opt_c_q075_100.jsonl")
+    noise_rows = load_jsonl(LOGS / "sweep_opt_c_noise20_q075_100.jsonl")
+    ec = {(r["q"], r["step"]): r for r in clean_rows if r["type"] == "eval"}
+    en = {(r["q"], r["step"]): r for r in noise_rows if r["type"] == "eval"}
+
+    fig = plt.figure(figsize=(12.8, 4.7), dpi=220)
+    gs = gridspec.GridSpec(1, 2, width_ratios=[1.18, 1.0], wspace=0.28)
+
+    # Panel A: Step-50 dev metrics, Clean (solid) vs 20% Noise (hatched)
+    ax1 = fig.add_subplot(gs[0])
+    metrics = [
+        ("p@1", "p@1"),
+        ("m@16", "m@16"),
+        ("p@16", "p@16"),
+        ("answer_parse_rate", "Parse Rate"),
+    ]
+    x = np.arange(len(metrics))
+    w = 0.19
+
+    def val(ev_map: dict, q: float, key: str) -> float:
+        v = ev_map[(q, 50)][key]
+        return v * 100.0 if key == "answer_parse_rate" else v
+
+    bars_spec = [
+        (-1.5 * w, ec, 0.75, C_Q75,  "",    1.0,  "q=0.75 Clean"),
+        (-0.5 * w, en, 0.75, C_Q75,  "///", 0.58, "q=0.75 20% Noise"),
+        (+0.5 * w, ec, 1.00, C_Q100, "",    1.0,  "q=1.00 Clean"),
+        (+1.5 * w, en, 1.00, C_Q100, "///", 0.58, "q=1.00 20% Noise"),
+    ]
+    nudge_a = {-1.5 * w: -0.025, -0.5 * w: -0.015, +0.5 * w: +0.015, +1.5 * w: +0.025}
+    for offset, ev_map, q, col, hatch, alpha, lbl in bars_spec:
+        vals = [val(ev_map, q, k) for k, _ in metrics]
+        bars = ax1.bar(
+            x + offset, vals, width=w, color=col, alpha=alpha,
+            edgecolor="white", linewidth=0.6, hatch=hatch, label=lbl,
+        )
+        for b in bars:
+            h = b.get_height()
+            ax1.text(
+                b.get_x() + b.get_width() / 2 + nudge_a[offset], h + 1.3, f"{h:.1f}",
+                ha="center", va="bottom", fontsize=5.9, fontweight="bold", color=TEXT,
+            )
+
+    ax1.axhline(0.0, color=TEXT, linewidth=0.8)
+    ax1.set_xticks(x)
+    ax1.set_xticklabels([lbl for _, lbl in metrics], fontsize=9.2)
+    ax1.set_ylim(0, 92)
+    ax1.grid(True, axis="y", alpha=0.9)
+    ax1.set_ylabel("FinQA Dev Score (%, 128 prompts × 16)")
+    ax1.set_title("A.  Step-50 Scores: Clean vs 20% Swapped Answers")
+    ax1.legend(loc="upper left", ncol=2, fontsize=7.6, borderpad=0.4)
+    ax1.text(
+        0.38, 0.77,
+        "Format intact under noise (parse +0.9 to +1.5 pp)\n→ drop is wrong-answer memorization,\nnot format collapse",
+        transform=ax1.transAxes, ha="center", va="top", fontsize=6.9, color=MUTED,
+        bbox=dict(boxstyle="round,pad=0.26", fc="white", ec="#cbd5e1", lw=0.7),
+    )
+
+    # Panel B: Relative change under 20% noise — Ours (solid) vs Paper Tables 1-2 (light/hatched)
+    ax2 = fig.add_subplot(gs[1])
+    rel_keys = [("p@1", "p@1"), ("m@16", "m@16"), ("p@16", "p@16")]
+    xr = np.arange(len(rel_keys))
+    wr = 0.19
+
+    ours_75 = [100.0 * (val(en, 0.75, k) - val(ec, 0.75, k)) / val(ec, 0.75, k) for k, _ in rel_keys]
+    ours_100 = [100.0 * (val(en, 1.00, k) - val(ec, 1.00, k)) / val(ec, 1.00, k) for k, _ in rel_keys]
+    # Paper Tables 1-2 (arXiv:2604.25907): q=0.75 (30.5->29.6, 38.6->38.1, 61.5->61.3), q=1.0 (21.9->15.6, 33.5->27.3, 58.7->51.4)
+    paper_75 = [100.0 * (29.6 - 30.5) / 30.5, 100.0 * (38.1 - 38.6) / 38.6, 100.0 * (61.3 - 61.5) / 61.5]
+    paper_100 = [100.0 * (15.6 - 21.9) / 21.9, 100.0 * (27.3 - 33.5) / 33.5, 100.0 * (51.4 - 58.7) / 58.7]
+
+    ax2.axhspan(-3.0, 3.0, color="#d1fae5", alpha=0.55, zorder=0, label="±3% robustness band")
+    ax2.axhline(0.0, color=TEXT, linewidth=0.9, zorder=1)
+
+    rel_spec = [
+        (-1.5 * wr, ours_75,   C_Q75,  "",    1.0,  "q=0.75 Ours"),
+        (-0.5 * wr, paper_75,  C_Q75,  "//",  0.42, "q=0.75 Paper"),
+        (+0.5 * wr, ours_100,  C_Q100, "",    1.0,  "q=1.00 Ours"),
+        (+1.5 * wr, paper_100, C_Q100, "//",  0.42, "q=1.00 Paper"),
+    ]
+    nudge_b = {-1.5 * wr: -0.03, -0.5 * wr: -0.01, +0.5 * wr: -0.025, +1.5 * wr: +0.035}
+    for offset, vals, col, hatch, alpha, lbl in rel_spec:
+        bars = ax2.bar(
+            xr + offset, vals, width=wr, color=col, alpha=alpha,
+            edgecolor="white", linewidth=0.6, hatch=hatch, label=lbl, zorder=3,
+        )
+        for b, v in zip(bars, vals):
+            va = "bottom" if v >= 0 else "top"
+            y_pos = v + (0.9 if v >= 0 else -0.9)
+            ax2.text(
+                b.get_x() + b.get_width() / 2 + nudge_b[offset], y_pos, f"{v:+.1f}%",
+                ha="center", va=va, fontsize=6.0, fontweight="bold",
+                color=C_Q75 if col == C_Q75 else "#9a3412", zorder=4,
+            )
+
+    ax2.set_xticks(xr)
+    ax2.set_xticklabels([lbl for _, lbl in rel_keys], fontsize=9.4)
+    ax2.set_ylim(-36.5, 22.0)
+    ax2.grid(True, axis="y", alpha=0.9, zorder=0)
+    ax2.set_ylabel("Relative change under 20% noise (%)")
+    ax2.set_title("B.  Relative Noise Drop: Ours vs Paper Tables 1–2")
+    ax2.legend(loc="upper center", ncol=3, fontsize=6.9, borderpad=0.35, columnspacing=1.0)
+
+    fig.suptitle(
+        "RQ2 Noise Robustness — Qwen/Qwen3-0.6B on FinQA with 20% Swapped Answers (Single L4, 50 Steps)",
+        fontsize=12.4, fontweight="bold", color=TEXT, y=0.955,
+    )
+    fig.subplots_adjust(left=0.060, right=0.985, top=0.79, bottom=0.145)
+    out = ASSETS / "noise_robustness.png"
+    fig.savefig(out, dpi=220, facecolor=BG)
+    plt.close(fig)
+    print(f"Wrote {out}")
+
+
 def main() -> None:
     make_tsallis_continuum()
     make_cold_start_escape()
     make_eval_and_systems()
+    make_noise_robustness()
     make_equation_images()
 
 
