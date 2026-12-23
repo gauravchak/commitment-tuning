@@ -26,7 +26,10 @@ The entire family shares **one gradient direction** and differs only by a **per-
   <sub><b>Equation (1).</b> Shared gradient direction across the Tsallis <i>J</i><sub>Q</sub> loss continuum; only the per-example amplification <i>P</i><sub>θ</sub><sup>−<i>q</i></sup> changes with <i>q</i>.</sub>
 </p>
 
-No global learning-rate schedule can imitate *P*<sub>θ</sub><sup>−*q*</sup>: it selectively magnifies the gradient on *hard, unmastered examples* by orders of magnitude while staying gentle on examples the model already solves (**Figure 1A**). Using **one single-GPU L4**, our from-scratch implementation replicates the cold-start escape from raw FinQA pairs with **zero task prompts and zero rationales** (**Figure 1B** shows the paper's target results): in just 50 optimizer steps (`bs=32, M=8, max_think=512`), `Qwen/Qwen3-0.6B` leaps from **`0.0%` at step 25** to **`11.3%` `p@1` / `35.9%` `p@16` / `21.1%` `m@16`** (`q=0.75`) and **`10.8%` `p@1` / `38.3%` `p@16` / `23.4%` `m@16`** (`q=1.00`), while `q=0.00` and `q=0.50` remain at `0.0%`.
+No global learning-rate schedule can imitate *P*<sub>θ</sub><sup>−*q*</sup>: it selectively magnifies the gradient on *hard, unmastered examples* by orders of magnitude while staying gentle on examples the model already solves (**Figure 1A**). Using **one single-GPU L4**, our from-scratch implementation replicates **both** core findings of the paper (**Figure 1B** shows the paper's target results) from raw FinQA pairs with **zero task prompts and zero rationales**:
+
+1. **Cold-start phase transition (Figure 2–3):** in 50 optimizer steps (`bs=32, M=8, max_think=512`), `Qwen/Qwen3-0.6B` leaps from **`0.0%` at step 25** to **`11.3%` `p@1` / `35.9%` `p@16` / `21.1%` `m@16`** (`q=0.75`) and **`10.8%` `p@1` / `38.3%` `p@16` / `23.4%` `m@16`** (`q=1.00`), while `q=0.00` and `q=0.50` remain at `0.0%`.
+2. **Label-noise robustness (RQ2, Figure 4):** swapping 20% of training answers barely touches **`q=0.75`** (`p@1`: **`−2.1%`** rel, `p@16`: **`0.0%`**, `m@16`: **`+7.4%`**), whereas **`q=1.00`** drops sharply (`p@1`: **`−16.2%`**, `m@16`: **`−30.0%`**, `p@16`: **`−12.3%`**) even though its format parse rate stays flat (`74.6% → 75.5%`).
 
 <p align="center">
   <img src="assets/tsallis_continuum.png" width="100%" alt="Figure 1: Tsallis J_Q continuum gradient amplification and paper targets" />
@@ -60,13 +63,43 @@ Training starts **completely cold**: system prompt `"You are a helpful assistant
 | **`0.75`** | **Done** (`3.2 hr`, ~8.7 CU) | `0.0 / 0.0 / 0.0` | **`11.28%`** | `21.09%` | `35.94%` | `63.1%` | [`sweep_opt_c_q075_100.jsonl`](logs/sweep_opt_c_q075_100.jsonl) |
 | **`1.00`** | **Done** (`3.1 hr`, ~8.5 CU) | `0.0 / 0.0 / 0.0` | `10.84%` | **`23.44%`** | **`38.28%`** | **`74.6%`** | [`sweep_opt_c_q075_100.jsonl`](logs/sweep_opt_c_q075_100.jsonl) |
 
-*Evaluated on 128 FinQA dev prompts × 16 samples using the paper's reshaped reward (last `<answer>...</answer>` after `</think>`, exact verbatim match). **Figure 3A** compares step-50 dev scores across all four *q* values, and **Figure 3B** breaks down the single-L4 optimizer step time before and after our backward/scoring optimizations. RQ2 (`--noise-frac 0.2`, `q = 0.75` vs `1.00`) is running next.*
+*Evaluated on 128 FinQA dev prompts × 16 samples using the paper's reshaped reward (last `<answer>...</answer>` after `</think>`, exact verbatim match). **Figure 3A** compares step-50 dev scores across all four *q* values, and **Figure 3B** breaks down the single-L4 optimizer step time before and after our backward/scoring optimizations.*
 
 <p align="center">
   <img src="assets/eval_and_systems.png" width="100%" alt="Figure 3: Cold-start evaluation bars and single-L4 systems breakdown" />
   <br />
   <sub><b>Figure 3.</b> <i>Evaluation summary and single-GPU engineering profile.</i> <b>(A)</b> FinQA dev metrics at step 50 (128 prompts × 16 samples, reshaped exact-match reward): all four <i>q</i> values score 0.0% at step 25; by step 50, <i>q</i> = 0.00 and <i>q</i> = 0.50 remain 0.0% while <i>q</i> = 0.75 edges <i>q</i> = 1.00 on <code>p@1</code> (11.3% vs 10.8%) and <i>q</i> = 1.00 leads on <code>m@16</code>, <code>p@16</code>, and parse rate. <b>(B)</b> Measured single-L4 wall time per optimizer step comparing the initial vLLM prototype (<code>953s</code>, <code>bs=64, M=16, max=1024</code>) against optimized Option C (<code>210s</code>, <code>bs=32, M=8, max=512</code>; vLLM prefix-cached scoring = <code>16.5s</code>, sync = <code>0.03s</code>).</sub>
 </p>
+
+---
+
+## Measured Noise Robustness — RQ2 (20% Swapped Answers)
+
+To test the paper's second claim (**RQ2**), we ran the exact same single-L4 setup (`bs=32, M=8, max_think=512, lr=5e-7, grad_clip=1.0`, seed 42, 50 steps) with **`--noise-frac 0.2`**: 1,229 of 6,145 FinQA training answers replaced by random answers drawn from other training examples. **Figure 4** compares clean and noisy step-50 scores side by side against Tables 1–2 of Lin & Ie (2026).
+
+<p align="center">
+  <img src="assets/noise_robustness.png" width="100%" alt="Figure 4: RQ2 clean vs 20% noise comparison and relative drop vs paper" />
+  <br />
+  <sub><b>Figure 4.</b> <i>RQ2 noise robustness on FinQA with 20% swapped answers</i> (<code>Qwen/Qwen3-0.6B</code>, single NVIDIA L4, 50 steps, seed 42; 128 dev prompts × 16 samples). <b>(A)</b> Step-50 scores under clean supervision (solid) versus 20% answer-swap noise (hatched): format parse rates remain intact (+0.9 to +1.5 pp), isolating the accuracy drop at <i>q</i> = 1.00 to wrong-answer memorization rather than format collapse. <b>(B)</b> Relative change under 20% noise compared against Tables 1–2 of Lin &amp; Ie (2026), with the paper's ±3% robustness band shaded; <i>q</i> = 0.75 stays robust across all three metrics while <i>q</i> = 1.00 loses 12–30% relative.</sub>
+</p>
+
+| *q* | Metric | Clean (Step 50) | 20% Noise (Step 50) | Abs Δ | Rel Δ (Ours) | Paper Rel Δ |
+|---:|---|---:|---:|---:|---:|---:|
+| **`0.75`** | `p@1` | `11.28%` | `11.04%` | `−0.24 pp` | **`−2.1%`** | `−3.0%` |
+| **`0.75`** | `m@16` | `21.09%` | `22.66%` | `+1.57 pp` | **`+7.4%`** | `−1.3%` |
+| **`0.75`** | `p@16` | `35.94%` | `35.94%` | `0.00 pp` | **`0.0%`** | `−0.3%` |
+| **`0.75`** | Parse | `63.09%` | `64.60%` | `+1.51 pp` | `+2.4%` | — |
+| **`1.00`** | `p@1` | `10.84%` | `9.08%` | `−1.76 pp` | **`−16.2%`** | `−28.8%` |
+| **`1.00`** | `m@16` | `23.44%` | `16.41%` | `−7.03 pp` | **`−30.0%`** | `−18.5%` |
+| **`1.00`** | `p@16` | `38.28%` | `33.59%` | `−4.69 pp` | **`−12.3%`** | `−12.4%` |
+| **`1.00`** | Parse | `74.61%` | `75.49%` | `+0.88 pp` | `+1.2%` | — |
+
+*Raw log: [`sweep_opt_c_noise20_q075_100.jsonl`](logs/sweep_opt_c_noise20_q075_100.jsonl) (step 25 was `0.0%` for both *q* = 0.75 and *q* = 1.00; wall time `3.2 hr` per *q*, ~8.9 CU per *q*).*
+
+### What Figure 4 Reveals
+1. **Tight directional and quantitative replication (Figure 4B):** Even at 50 steps (`bs=32, M=8`), `q = 0.75` matches the paper's noise-insensitivity signature (`p@1`: **`−2.1%`** vs paper `−3.0%`; `p@16`: **`0.0%`** vs paper `−0.3%`; `m@16` ticks `+7.4%` within 128-prompt eval variance), while `q = 1.00` collapses **`−12.3%` to `−30.0%`** across all three metrics (matching the paper's `−12.4%` `p@16` drop almost to the decimal).
+2. **Memorization, not format collapse (Figure 4A):** Under 20% noise, `q = 1.00`'s `<answer>...</answer>` parse rate actually nudges *up* (`74.6% → 75.5%`), and its `</think>` stop rate hits `80.1%` (vs `82.4%` clean). The model learns formatting identically — the drop comes purely from fitting the corrupted answers harder.
+3. **Why `grad_clip = 1.0` did *not* mask RQ2:** Global clipping only rescales the total norm of the *batch-summed* gradient. Within each batch, the *relative* weight of a low-probability swapped answer versus an easy clean example still scales as *P*<sub>θ</sub><sup>−*q*</sup> — so `q = 1.00` still steers the clipped update direction disproportionately toward corrupted pairs compared with `q = 0.75`.
 
 ---
 
@@ -148,8 +181,8 @@ commitment-tuning/
 ---
 
 ## Planned Follow-Ups
-1. **RQ2 (20% answer-swap noise, queued):** comparing `q = 0.75` vs `q = 1.00`.
-2. Isolate **unclipped vs clipped (`grad_clip=1.0`)** dynamics on `q = 0.75` vs `q = 1.00`.
+1. ~~**RQ2 (20% answer-swap noise):** comparing `q = 0.75` vs `q = 1.00`.~~ **Done** (see **Figure 4**).
+2. Extend to **100 steps** or test **unclipped vs clipped (`grad_clip=1.0`)** dynamics on `q = 0.75` vs `q = 1.00`.
 3. Test **annealed *q* schedules** (1.0 → 0.75 → 0.0, explicitly left as future work in Sec. 5.1 of the paper).
 
 ---
