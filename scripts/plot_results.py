@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Generate publication-quality README figures for Commitment Tuning replication.
 
-Reads measured JSONL logs from `logs/` and writes 4 high-DPI PNG figures into `assets/`:
+Reads measured JSONL logs from `logs/` and writes 5 high-DPI PNG figures into `assets/`:
   1. assets/tsallis_continuum.png   — Theoretical P_theta^(-q) amplification + paper targets
   2. assets/cold_start_escape.png   — Measured 50-step dynamics (q=0.75 vs q=1.0)
   3. assets/eval_and_systems.png    — Eval jump (step 25 -> 50) + single-L4 systems breakdown
   4. assets/noise_robustness.png    — RQ2: clean vs 20%-noise accuracy & paper rel-Δ comparison
+  5. assets/horizon_100steps.png    — 100-step clean extension: q=0.75 overtakes q=1.00
 """
 
 from __future__ import annotations
@@ -462,11 +463,117 @@ def make_noise_robustness() -> None:
     print(f"Wrote {out}")
 
 
+def make_horizon_100steps() -> None:
+    rows75 = load_jsonl(LOGS / "sweep_opt_c_100steps_q075.jsonl")
+    rows100 = load_jsonl(LOGS / "sweep_opt_c_100steps_q100.jsonl")
+    ev75 = sorted([r for r in rows75 if r["type"] == "eval"], key=lambda r: r["step"])
+    ev100 = sorted([r for r in rows100 if r["type"] == "eval"], key=lambda r: r["step"])
+    ts75 = sorted([r for r in rows75 if r["type"] == "train_step"], key=lambda r: r["step"])
+    ts100 = sorted([r for r in rows100 if r["type"] == "train_step"], key=lambda r: r["step"])
+
+    steps_e = np.array([r["step"] for r in ev75])
+    fig, axes = plt.subplots(1, 3, figsize=(14.0, 4.55), dpi=220)
+
+    # Panel A: p@1 trajectory (q=0.75 keeps climbing, q=1.00 stalls)
+    ax = axes[0]
+    p1_75 = np.array([r["p@1"] for r in ev75])
+    p1_100 = np.array([r["p@1"] for r in ev100])
+    ax.plot(steps_e, p1_75, color=C_Q75, marker="o", linewidth=2.6, markersize=6.5, label="q = 0.75 (keeps climbing)")
+    ax.plot(steps_e, p1_100, color=C_Q100, marker="s", linewidth=2.4, markersize=6.2, label="q = 1.00 (stalls after step 50)")
+    for x_v, y_v in zip(steps_e, p1_75):
+        if x_v >= 50:
+            ax.text(x_v - (2.0 if x_v == 100 else 0.0), y_v + 0.75, f"{y_v:.1f}%", ha="center", va="bottom",
+                    fontsize=7.3, fontweight="bold", color=C_Q75)
+    for x_v, y_v in zip(steps_e, p1_100):
+        if x_v >= 50:
+            ax.text(x_v + (2.5 if x_v == 50 else (-2.0 if x_v == 100 else 0.0)), y_v - 0.95, f"{y_v:.1f}%", ha="center", va="top",
+                    fontsize=7.3, fontweight="bold", color="#b45309")
+    ax.annotate("+61% rel\nat step 100", xy=(99.5, 15.65), xytext=(86, 12.25),
+                ha="center", va="center", fontsize=7.2, fontweight="bold", color=C_Q75,
+                arrowprops=dict(arrowstyle="->", color=C_Q75, lw=1.05),
+                bbox=dict(boxstyle="round,pad=0.24", fc="#ecfdf5", ec="#6ee7b7", lw=0.75))
+    ax.set_xticks([25, 50, 75, 100])
+    ax.set_xlim(20, 107)
+    ax.set_ylim(-0.8, 20.5)
+    ax.grid(True, alpha=0.9)
+    ax.set_xlabel("Training step (bs=32, M=8, max=512)")
+    ax.set_ylabel("FinQA Dev p@1 (%)")
+    ax.set_title("A.  p@1 Divergence Beyond Step 50")
+    ax.legend(loc="upper left", fontsize=7.4)
+
+    # Panel B: p@16 and m@16 trajectories (crossover between step 50 and 75)
+    ax = axes[1]
+    p16_75 = np.array([r["p@16"] for r in ev75])
+    p16_100 = np.array([r["p@16"] for r in ev100])
+    m16_75 = np.array([r["m@16"] for r in ev75])
+    m16_100 = np.array([r["m@16"] for r in ev100])
+    ax.plot(steps_e, p16_75, color=C_Q75, marker="o", linewidth=2.5, markersize=6.0, label="q = 0.75  p@16")
+    ax.plot(steps_e, p16_100, color=C_Q100, marker="s", linewidth=2.3, markersize=5.8, label="q = 1.00  p@16")
+    ax.plot(steps_e, m16_75, color=C_Q75, marker="^", linestyle="--", linewidth=1.9, markersize=5.6, alpha=0.85, label="q = 0.75  m@16")
+    ax.plot(steps_e, m16_100, color=C_Q100, marker="v", linestyle="--", linewidth=1.9, markersize=5.6, alpha=0.85, label="q = 1.00  m@16")
+    ax.text(98.5, p16_75[-1] + 1.5, f"{p16_75[-1]:.1f}%", ha="right", va="bottom", fontsize=7.1, fontweight="bold", color=C_Q75)
+    ax.text(98.5, p16_100[-1] - 1.7, f"{p16_100[-1]:.1f}%", ha="right", va="top", fontsize=7.1, fontweight="bold", color="#b45309")
+    ax.text(75, m16_75[2] + 1.7, f"best {m16_75[2]:.1f}%", ha="center", va="bottom", fontsize=6.6, color=C_Q75)
+    ax.set_xticks([25, 50, 75, 100])
+    ax.set_xlim(20, 107)
+    ax.set_ylim(-1.5, 52.5)
+    ax.grid(True, alpha=0.9)
+    ax.set_xlabel("Training step")
+    ax.set_ylabel("FinQA Dev Score (%)")
+    ax.set_title("B.  p@16 Crossover & m@16 Peak")
+    ax.legend(loc="upper left", ncol=1, fontsize=7.2)
+
+    # Panel C: Over-commitment signature (parse rate vs mean thinking length)
+    ax = axes[2]
+    pr75 = np.array([r["answer_parse_rate"] * 100.0 for r in ev75])
+    pr100 = np.array([r["answer_parse_rate"] * 100.0 for r in ev100])
+    # Rolling 5-step mean response length for clean readability
+    def smooth(arr: list[float], w: int = 5) -> np.ndarray:
+        a = np.array(arr, dtype=float)
+        return np.convolve(a, np.ones(w) / w, mode="valid")
+
+    st_s = np.arange(5, len(ts75) + 1)
+    l1 = ax.plot(st_s, smooth([r["mean_resp_tokens"] for r in ts75]), color=C_Q75, linewidth=2.2,
+                 label="q = 0.75 resp tokens (left)")
+    l2 = ax.plot(st_s, smooth([r["mean_resp_tokens"] for r in ts100]), color=C_Q100, linewidth=2.1,
+                 label="q = 1.00 resp tokens (left)")
+    ax.set_xlabel("Training step")
+    ax.set_ylabel("Mean thinking length (tokens, 5-step avg)")
+    ax.set_xlim(1, 104)
+    ax.set_ylim(275, 480)
+    ax.grid(True, alpha=0.9)
+
+    ax_r = ax.twinx()
+    l3 = ax_r.plot(steps_e, pr75, color=C_Q75, linestyle=":", marker="o", markersize=5.0, linewidth=1.8,
+                   label="q = 0.75 parse % (right)")
+    l4 = ax_r.plot(steps_e, pr100, color=C_Q100, linestyle=":", marker="s", markersize=5.0, linewidth=1.8,
+                   label="q = 1.00 parse % (right)")
+    ax_r.set_ylabel("Answer parse rate (%)", color=MUTED)
+    ax_r.tick_params(axis="y", colors=MUTED, labelsize=8.6)
+    ax_r.set_ylim(-4, 106)
+    ax_r.spines["right"].set_color("#cbd5e1")
+    ax.set_title("C.  Over-Commitment: Shorter Trace, Higher Parse")
+    lines = l1 + l2 + l3 + l4
+    ax.legend(lines, [l.get_label() for l in lines], loc="center left", bbox_to_anchor=(0.01, 0.25),
+              fontsize=6.5, frameon=True, facecolor="white", edgecolor="#cbd5e1")
+
+    fig.suptitle(
+        "100-Step Clean Extension — q = 0.75 Overtakes q = 1.00 as q = 1.00 Over-Commits (Single NVIDIA L4)",
+        fontsize=12.4, fontweight="bold", color=TEXT, y=0.955,
+    )
+    fig.subplots_adjust(left=0.056, right=0.945, top=0.79, bottom=0.15, wspace=0.28)
+    out = ASSETS / "horizon_100steps.png"
+    fig.savefig(out, dpi=220, facecolor=BG)
+    plt.close(fig)
+    print(f"Wrote {out}")
+
+
 def main() -> None:
     make_tsallis_continuum()
     make_cold_start_escape()
     make_eval_and_systems()
     make_noise_robustness()
+    make_horizon_100steps()
     make_equation_images()
 
 
