@@ -30,6 +30,7 @@ No global learning-rate schedule can imitate *P*<sub>θ</sub><sup>−*q*</sup>: 
 
 1. **Cold-start phase transition (Figure 2–3):** in 50 optimizer steps (`bs=32, M=8, max_think=512`), `Qwen/Qwen3-0.6B` leaps from **`0.0%` at step 25** to **`11.3%` `p@1` / `35.9%` `p@16` / `21.1%` `m@16`** (`q=0.75`) and **`10.8%` `p@1` / `38.3%` `p@16` / `23.4%` `m@16`** (`q=1.00`), while `q=0.00` and `q=0.50` remain at `0.0%`.
 2. **Label-noise robustness (RQ2, Figure 4):** swapping 20% of training answers barely touches **`q=0.75`** (`p@1`: **`−2.1%`** rel, `p@16`: **`0.0%`**, `m@16`: **`+7.4%`**), whereas **`q=1.00`** drops sharply (`p@1`: **`−16.2%`**, `m@16`: **`−30.0%`**, `p@16`: **`−12.3%`**) even though its format parse rate stays flat (`74.6% → 75.5%`).
+3. **100-step clean crossover (Figure 5):** extending to 100 steps reveals why `q=0.75` wins in Paper Table 1 — `q=1.00` stalls at `9.9%` `p@1` while compressing traces to `298` tokens (`93.7%` parse), whereas **`q=0.75`** keeps climbing to **`15.9%` `p@1` (+61% rel vs `q=1.00`) and `45.3%` `p@16`** (`best m@16 = 25.8%`).
 
 <p align="center">
   <img src="assets/tsallis_continuum.png" width="100%" alt="Figure 1: Tsallis J_Q continuum gradient amplification and paper targets" />
@@ -100,6 +101,31 @@ To test the paper's second claim (**RQ2**), we ran the exact same single-L4 setu
 1. **Tight directional and quantitative replication (Figure 4B):** Even at 50 steps (`bs=32, M=8`), `q = 0.75` matches the paper's noise-insensitivity signature (`p@1`: **`−2.1%`** vs paper `−3.0%`; `p@16`: **`0.0%`** vs paper `−0.3%`; `m@16` ticks `+7.4%` within 128-prompt eval variance), while `q = 1.00` collapses **`−12.3%` to `−30.0%`** across all three metrics (matching the paper's `−12.4%` `p@16` drop almost to the decimal).
 2. **Memorization, not format collapse (Figure 4A):** Under 20% noise, `q = 1.00`'s `<answer>...</answer>` parse rate actually nudges *up* (`74.6% → 75.5%`), and its `</think>` stop rate hits `80.1%` (vs `82.4%` clean). The model learns formatting identically — the drop comes purely from fitting the corrupted answers harder.
 3. **Why `grad_clip = 1.0` did *not* mask RQ2:** Global clipping only rescales the total norm of the *batch-summed* gradient. Within each batch, the *relative* weight of a low-probability swapped answer versus an easy clean example still scales as *P*<sub>θ</sub><sup>−*q*</sup> — so `q = 1.00` still steers the clipped update direction disproportionately toward corrupted pairs compared with `q = 0.75`.
+
+---
+
+## 100-Step Clean Extension — Why *q* = 0.75 Overtakes *q* = 1.00
+
+At step 50, `q = 0.75` and `q = 1.00` were still neck-and-neck (`q = 1.00` even led parse rate and early `m@16`). Extending **both** runs to **100 steps** (`~0.52` FinQA epoch, identical seed 42, single NVIDIA L4, `eval@25,50,75,100`) cleanly reproduces Paper Table 1's accuracy ordering — and exposes `q = 1.00`'s **over-commitment** mechanism (**Figure 5**).
+
+<p align="center">
+  <img src="assets/horizon_100steps.png" width="100%" alt="Figure 5: 100-step clean extension showing q=0.75 overtaking q=1.00" />
+  <br />
+  <sub><b>Figure 5.</b> <i>100-step clean extension on FinQA</i> (<code>Qwen/Qwen3-0.6B</code>, single NVIDIA L4, <code>bs=32, M=8, max_think=512, lr=5e-7</code>, seed 42; 128 dev prompts × 16 samples). <b>(A)</b> <code>p@1</code> climbs steadily for <i>q</i> = 0.75 (11.8% → 13.4% → 15.9%) while <i>q</i> = 1.00 stalls after step 50 (10.5% → 10.2% → 9.9%). <b>(B)</b> <code>p@16</code> crosses over between steps 50 and 75, ending at 45.3% vs 39.8% (+5.5 pp); <i>q</i> = 0.75 peaks at <code>m@16</code> = 25.8% at step 75. <b>(C)</b> <i>Over-commitment signature:</i> <i>q</i> = 1.00 drives higher answer parse rate (93.7% vs 88.7%, dotted) while compressing thinking traces further (298 vs 325 tokens, solid 5-step average).</sub>
+</p>
+
+| Step | `q=0.75` `p@1` | `q=1.00` `p@1` | `q=0.75` `p@16` | `q=1.00` `p@16` | `q=0.75` `m@16` | `q=1.00` `m@16` | `q=0.75` Parse | `q=1.00` Parse |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `25` | `0.00%` | `0.00%` | `0.00%` | `0.00%` | `0.00%` | `0.00%` | `0.0%` | `0.0%` |
+| `50` | `11.82%` | `10.45%` | `35.16%` | `36.72%` | `24.22%` | `17.97%` | `63.8%` | `71.3%` |
+| `75` | `13.38%` | `10.16%` | `42.97%` | `37.50%` | **`25.78%`** | `19.53%` | `82.0%` | `87.6%` |
+| **`100`** | **`15.92%`** | `9.91%` | **`45.31%`** | `39.84%` | `22.66%` | `25.00%` | `88.7%` | **`93.7%`** |
+
+*Raw logs: [`sweep_opt_c_100steps_q075.jsonl`](logs/sweep_opt_c_100steps_q075.jsonl) (`6.2 hr`, ~16.7 CU) and [`sweep_opt_c_100steps_q100.jsonl`](logs/sweep_opt_c_100steps_q100.jsonl) (`5.9 hr`, ~15.9 CU). Step 50 closely matches our independent 50-step runs above.*
+
+### What Figure 5 Reveals
+1. **Clean crossover matching Paper Table 1 (Figure 5A–B):** By step 100, **`q = 0.75`** outperforms `q = 1.00` by **`+60.6%` relative on `p@1` (`15.92%` vs `9.91%`)** and **`+5.47 pp` on `p@16` (`45.31%` vs `39.84%`)** — mirroring the paper's advantage (`30.5%` vs `21.9%` `p@1`, `+39%` rel).
+2. **Mechanism — premature sharpening under *q* = 1.00 (Figure 5C):** `q = 1.00` pushes training log-likelihood higher (`−5.06` nats at step 75 vs `−6.52` for `q = 0.75`), hits **`93.7%` parse rate**, and shrinks average thinking length down to **`298` tokens** (`−26` tokens shorter than `q = 0.75`) — yet stops gaining `p@1` after step 50. `q = 0.75` trades a slightly gentler format-lock rate for substantially stronger reasoning generalization.
 
 ---
 
@@ -182,8 +208,8 @@ commitment-tuning/
 
 ## Planned Follow-Ups
 1. ~~**RQ2 (20% answer-swap noise):** comparing `q = 0.75` vs `q = 1.00`.~~ **Done** (see **Figure 4**).
-2. Extend to **100 steps** or test **unclipped vs clipped (`grad_clip=1.0`)** dynamics on `q = 0.75` vs `q = 1.00`.
-3. Test **annealed *q* schedules** (1.0 → 0.75 → 0.0, explicitly left as future work in Sec. 5.1 of the paper).
+2. ~~**100-step clean extension:** `q = 0.75` vs `q = 1.00`.~~ **Done** (see **Figure 5**).
+3. Test **annealed *q* schedules** (`--q-schedule 1-33:1.0,34-66:0.75,67-100:0.0`, already implemented in [`train_garl_vllm.py`](train_garl_vllm.py); left as future work in Sec. 5.1 of the paper).
 
 ---
 
